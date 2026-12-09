@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.0 (2026-12-09)
+
+Backward and forward compatibility (see "Compatibility" in README.md).
+
+- The block now carries a format number (`-- rex-files-sidecar block format: 2`). install.sh
+  upgrades a block exactly as 0.3.x wrote it without `--replace-block`; a block from a newer
+  version is left alone with a message saying so (not "edited by hand"); uninstall removes any
+  version's block. `tests/fixtures/written-by-0.3.0.lua` was written by the real 0.3.0 installer.
+- Settings: unknown fields (for example from a newer version) and fields of the wrong type are
+  ignored with a warning in Rex's log; `rex_files_sidecar` that isn't a table is ignored too.
+  None of these can stop the plugin from loading. A rename table keeps old names working.
+- Rex: if `session.view` is missing or fails, the sidebar splits the current pane instead of the
+  whole tab; if `rex.call` is missing, closing explains what to do. install.sh notes when Rex
+  reports an API revision other than the tested one (31).
+- Review fixes: a `rex version` that fails gives a note instead of stopping install silently; a
+  format number (or Rex API revision) too long for shell arithmetic is compared correctly; a
+  `name` that isn't a valid Rex action name (`[a-z0-9_]+`), an empty `label`, or a `path` that
+  isn't a list is ignored with a warning (a bad `name` used to leave the plugin with no action).
+  A `label` must start with `rex-files-sidecar` (then `A-Z a-z 0-9 - _ .`, up to 64): before, a
+  label such as `shell`, which Rex gives every plain pane, made the key close every pane in the tab
+  and end the programs in them (reproduced on a DEV Rex server, now `tests/smoke.sh` check 10).
+  Each setup with its own `name` gets its own label (`rex-files-sidecar.<name>`, which can't equal
+  the DEV label), so two sidebars never close each other, and an invalid `name` is made valid
+  (`my-toggle` -> `my_toggle`; `files_toggle_custom` if that would be empty or `files_toggle`)
+  instead of taking over another setup's key.
+- The key still closes by label alone, as in 0.3: a sidebar whose yazi is a wrapper script closes
+  after Rex reloads its config (`tests/smoke.sh` check 11), and a sidebar that Rex restored after a
+  restart (as a plain shell) closes too (new `tests/restore.test.sh`, in `make test`). (A check of
+  the program in the pane was tried during review and dropped: it left restored sidebars behind.) An empty or gappy `path`, and a
+  `yazi` with a NUL byte fall back to their defaults too (Rex 1.0.1 rejects them when the sidebar
+  opens; checked end to end on a DEV server by `tests/smoke.sh`). README says exactly which rules
+  are checked here and what Rex still checks itself: the key, and any rule a newer Rex adds.
+- **Test scripts no longer delete the current folder when a temp folder can't be made.** Before,
+  with `TMPDIR` pointing nowhere (or a full disk), `cd ""` stayed in the current folder and the
+  cleanup trap deleted it: running `make test` from a checkout could delete the checkout,
+  including `.git` (0.2.0 and 0.3.0 `tests/install.test.sh`). Every `mktemp -d` now stops on
+  failure; new `tests/tmpdir-safety.test.sh` (first in `make test`) runs every script with no usable
+  TMPDIR in throwaway copies and checks nothing else was deleted. install.sh and uninstall.sh were
+  never affected. An explicit empty `--config ""` is now refused instead of falling back to the
+  real config.
+- Upgrading from 0.3 with a `name` or `label` in the settings line: that sidebar's label changes
+  (`rex-files-sidecar.<name>`), so close a sidebar opened before the upgrade by hand, once.
+- New `tests/plugin.test.lua` (plugin against a stand-in for Rex's Lua API) in `make test`.
+- LICENSE is the plain MIT text again (so GitHub recognises it); leaf's notice moved to
+  `THIRD_PARTY_NOTICES.md`.
+
 ## 0.3.0 (2026-12-08)
 
 Safety and security review. Final behavior:

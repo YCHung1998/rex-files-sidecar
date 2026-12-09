@@ -21,7 +21,7 @@ usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 cfg=""; explicit=0; no_reload=0; dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --config) [ $# -ge 2 ] || usage; cfg=$2; explicit=1; shift 2 ;;
+    --config) [ $# -ge 2 ] && [ -n "$2" ] || { say "--config needs a path"; usage; }; cfg=$2; explicit=1; shift 2 ;;
     --no-reload) no_reload=1; shift ;;
     --dry-run) dry=1; shift ;;
     -h|--help) usage ;;
@@ -44,7 +44,7 @@ if ! has_block "$cfg" && [ "$has_plugin" = 0 ]; then
   exit 0
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/rex-files-sidecar.XXXXXX")   # mode 700
+work=$(mktemp -d "${TMPDIR:-/tmp}/rex-files-sidecar.XXXXXX") || die "can't make a temp folder; nothing was changed"   # mode 700
 trap 'rm -rf "$work"' EXIT
 strip_block "$cfg" >"$work/new.lua"
 

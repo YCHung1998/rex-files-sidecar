@@ -44,8 +44,9 @@ if ! "$DEV" status >/dev/null 2>&1 || ! "$DEV" rex ls --json >/dev/null 2>&1; th
 fi
 prod_before=$(prod_fingerprint)
 
-FIX=$(mktemp -d "${TMPDIR:-/tmp}/rex-files-smoke.XXXXXX")
-FIX=$(cd "$FIX" && pwd -P)
+# A failed mktemp must stop here: with an empty name, cd "" stays put and the cleanup trap would delete the current folder.
+FIX=$(mktemp -d "${TMPDIR:-/tmp}/rex-files-smoke.XXXXXX") || { echo "can't make a temp folder"; exit 2; }
+FIX=$(cd "$FIX" && pwd -P) || exit 2
 mkdir -p "${FIX}/src"
 printf '# hello\n' >"${FIX}/README.md"
 
@@ -170,12 +171,12 @@ check "sidebar rect = [0.7, 0, 0.3, 1] (got ${rect})" \
 
 # --- 8 ---------------------------------------------------------------------
 echo "8. without yazi, the sidebar explains how to install it"
-# dev/init.lua also registers files_toggle_noyazi: yazi points at a missing program, label rex-files-dev-noyazi
+# dev/init.lua also registers files_toggle_noyazi: yazi points at a missing program, label rex-files-sidecar-dev.files_toggle_noyazi
 toggle "$LEFT" files_toggle_noyazi
 NY=""
 for _ in $(seq 30); do
   NY=$(api session.list_blocks "$(jq -nc --arg s "$SID" '{session_id:$s}')" |
-    jq -r '.blocks[] | select(.label == "rex-files-dev-noyazi") | .block_id' | head -1)
+    jq -r '.blocks[] | select(.label == "rex-files-sidecar-dev.files_toggle_noyazi") | .block_id' | head -1)
   [ -n "$NY" ] && break; sleep 0.1
 done
 msg=""
@@ -186,6 +187,56 @@ done
 check "the pane says yazi was not found and links the install page" \
   bash -c 'grep -q "yazi was not found" <<<"$1" && grep -q "yazi-rs.github.io" <<<"$1"' _ "$msg"
 [ -n "$NY" ] && api block.close "$(jq -nc --arg s "$SID" --arg b "$NY" '{session_id:$s, block_id:$b}')" >/dev/null 2>&1
+
+# --- 9 ---------------------------------------------------------------------
+# with_label <label> <window_id> -> block ids with that label in that window, one per line
+with_label() {
+  api session.list_blocks "$(jq -nc --arg s "$SID" '{session_id:$s}')" |
+    jq -r --arg l "$1" --arg w "$2" '.blocks[] | select(.label == $l and .window_id == $w) | .block_id'
+}
+wait_label() { # wait_label <label> <window_id> <expected count>: up to 3 seconds
+  local i=0
+  while [ "$(with_label "$1" "$2" | grep -c .)" != "$3" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(with_label "$1" "$2" | grep -c .)" = "$3" ]
+}
+
+echo "9. settings Rex rejects or rewrites (path = {}, label \"my sidebar \") fall back; the sidebar opens and closes"
+w9=$("$DEV" rex window new Ninth -s "$SID" -c "$FIX" --json)
+WIN9=$(jq -r .window_id <<<"$w9")
+LEFT9=$(jq -r '.block_ids[0]' <<<"$w9")
+for _ in $(seq 30); do [ -n "$(front_cwd "$LEFT9")" ] && break; sleep 0.1; done
+BAD_LABEL=rex-files-sidecar-dev.files_toggle_badsettings
+toggle "$LEFT9" files_toggle_badsettings
+check "a sidebar opened in this tab, with its own label" wait_label "$BAD_LABEL" "$WIN9" 1
+toggle "$LEFT9" files_toggle_badsettings
+check "and it closes again" wait_label "$BAD_LABEL" "$WIN9" 0
+
+# --- 10 --------------------------------------------------------------------
+echo "10. label = \"shell\" (Rex's label for every plain pane) never closes the user's panes"
+w10=$("$DEV" rex window new Tenth -s "$SID" -c "$FIX" --json)
+WIN10=$(jq -r .window_id <<<"$w10")
+LEFT10=$(jq -r '.block_ids[0]' <<<"$w10")
+JOB10=$("$DEV" rex split -s "$SID" -b "$LEFT10" --split=below -c "$FIX" --focus=false --json -- sleep 300 | jq -r '.block_ids[0]')
+for _ in $(seq 30); do [ -n "$(front_cwd "$LEFT10")" ] && break; sleep 0.1; done
+toggle "$LEFT10" files_toggle_shelllabel
+sleep 1
+check "the shell pane is still open" bash -c '[ -n "$1" ] && grep -qx "$1" <<<"$2"' _ "$LEFT10" "$(with_label shell "$WIN10")"
+check "the pane running sleep 300 is still open and running" test "$(front_name "$JOB10")" = "sleep"
+check "a sidebar opened with its own label" wait_label rex-files-sidecar-dev.files_toggle_shelllabel "$WIN10" 1
+
+# --- 11 --------------------------------------------------------------------
+echo "11. after Rex reloads its config, a sidebar whose yazi is a wrapper script still closes"
+w12=$("$DEV" rex window new Twelfth -s "$SID" -c "$FIX" --json)
+WIN12=$(jq -r .window_id <<<"$w12")
+LEFT12=$(jq -r '.block_ids[0]' <<<"$w12")
+for _ in $(seq 30); do [ -n "$(front_cwd "$LEFT12")" ] && break; sleep 0.1; done
+WRAP_LABEL=rex-files-sidecar-dev.files_toggle_wrapper
+toggle "$LEFT12" files_toggle_wrapper
+check "the wrapper sidebar opened" wait_label "$WRAP_LABEL" "$WIN12" 1
+sleep 1
+"$DEV" reload >/dev/null 2>&1
+toggle "$LEFT12" files_toggle_wrapper
+check "after the reload it closes (no second sidebar)" wait_label "$WRAP_LABEL" "$WIN12" 0
 
 # --- 0 ---------------------------------------------------------------------
 echo "0. PROD guard"

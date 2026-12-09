@@ -120,6 +120,40 @@ current_block() {
   awk -v S="$START_MARK" -v E="$END_MARK" '$0 == S { on = 1 } on { print } $0 == E { on = 0 }' "$1"
 }
 
+# The block format number in the config's block (the "-- rex-files-sidecar block format: N" line);
+# 1 for a block without one (0.3.x).
+block_format() {
+  local n
+  n=$(current_block "$1" | sed -n 's/^-- rex-files-sidecar block format: \([0-9][0-9]*\)$/\1/p' | head -1)
+  printf '%s\n' "${n:-1}"
+}
+
+# num_gt A B: whether the number A is greater than B, for digit strings of any length (no shell
+# arithmetic, which fails on numbers too big for it).
+num_gt() {
+  local a=${1#"${1%%[!0]*}"} b=${2#"${2%%[!0]*}"}   # drop leading zeros
+  [ ${#a} -gt ${#b} ] || { [ ${#a} -eq ${#b} ] && [[ "$a" > "$b" ]]; }
+}
+
+# Whether block format $1 is newer than this version's.
+format_newer() { num_gt "$1" "$BLOCK_FORMAT"; }
+
+# The exact block rex-files-sidecar 0.3.x wrote, so later versions recognise it as untouched and
+# upgrade it. Never change this text: tests/fixtures/written-by-0.3.0.lua was written by 0.3.0.
+render_block_0_3() {
+  printf '%s\n' "$START_MARK" \
+    "-- Managed by rex-files-sidecar (scripts/install.sh); scripts/uninstall.sh removes it." \
+    "-- Settings go in a rex_files_sidecar = { ... } line above this block, not in it." \
+    "-- A broken plugin only logs a warning here; the rest of this file still loads." \
+    "do" \
+    "  local ok, err = pcall(function()" \
+    "    dofile(\"$1\").setup(rex_files_sidecar or { key = \"ctrl+b>e\" })" \
+    "  end)" \
+    "  if not ok then rex.log(\"warn\", \"rex-files-sidecar: \" .. tostring(err)) end" \
+    "end" \
+    "$END_MARK"
+}
+
 # Whether the config appears to set its own rex_files_sidecar = { ... } settings (used for messages only).
 has_settings() { [ -f "$1" ] && grep -qE '^[[:space:]]*(local[[:space:]]+)?rex_files_sidecar[[:space:]]*=' "$1"; }
 

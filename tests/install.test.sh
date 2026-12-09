@@ -9,6 +9,7 @@
 # goes through a fake rex. The last check proves the real Rex config was not touched.
 set -u
 
+unset CDPATH
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 INSTALL="$ROOT/scripts/install.sh"
 UNINSTALL="$ROOT/scripts/uninstall.sh"
@@ -24,7 +25,9 @@ check() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
 real_sum() { [ -f "$REAL_CONFIG" ] && shasum -a 256 "$REAL_CONFIG" | cut -d' ' -f1 || echo missing; }
 real_before=$(real_sum)
 
-TMP=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rex-files-install.XXXXXX")" && pwd -P)
+# A failed mktemp must stop here: with an empty name, cd "" stays put and the cleanup trap would delete the current folder.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/rex-files-install.XXXXXX") || { echo "can't make a temp folder"; exit 2; }
+TMP=$(cd "$TMP" && pwd -P) || exit 2
 trap 'rm -rf "$TMP"' EXIT
 export XDG_STATE_HOME="$TMP/state"
 BACKUPS="$XDG_STATE_HOME/rex-files-sidecar/backups"
@@ -360,6 +363,75 @@ echo "33. a relative path from a folder that was deleted is refused, not taken f
 mkdir -p "$TMP/gone"
 out=$(cd "$TMP/gone" && rmdir "$TMP/gone" && "$INSTALL" --config sub/init.lua --no-reload --dry-run 2>&1); s=$?
 check "exit 1 (even for --dry-run), no plan for /sub" bash -c '[ "$1" = 1 ] && ! grep -q " /sub/init.lua" <<<"$2"' _ "$s" "$out"
+
+# fixture <name> <config path>: a config as an older or newer version wrote it, with the plugin path filled in.
+fixture() { mkdir -p "$(dirname "$2")"; sed "s|@PLUGIN@|$(dirname "$2")/plugins/rex-files-sidecar/init.lua|" "$ROOT/tests/fixtures/$1" >"$2"; }
+
+echo "34. backward: a config written by 0.3.0 is upgraded without --replace-block"
+fixture written-by-0.3.0.lua "$TMP/b03/init.lua"
+out=$("$INSTALL" --config "$TMP/b03/init.lua" --no-reload 2>&1); s=$?
+check "exit 0" test "$s" -eq 0
+check "says it upgraded a block written by 0.3" grep -q '0\.3' <<<"$out"
+check "the block now carries the current format" grep -q '^-- rex-files-sidecar block format: ' "$TMP/b03/init.lua"
+check "the settings line above the block is untouched" grep -qx 'rex_files_sidecar = { key = "ctrl+b>g" }' "$TMP/b03/init.lua"
+"$UNINSTALL" --config "$TMP/b03/init.lua" --no-reload >/dev/null 2>&1
+check "uninstall afterwards leaves the user's lines" \
+  test "$(cat "$TMP/b03/init.lua")" = "$(printf 'a=1\nrex_files_sidecar = { key = "ctrl+b>g" }')"
+
+echo "35. backward: uninstall straight from a 0.3.0 config"
+fixture written-by-0.3.0.lua "$TMP/u03/init.lua"
+"$UNINSTALL" --config "$TMP/u03/init.lua" --no-reload >/dev/null 2>&1; s=$?
+check "exit 0, block gone" bash -c '[ "$1" = 0 ] && ! grep -q "rex-files-sidecar >>>" "$2"' _ "$s" "$TMP/u03/init.lua"
+
+echo "36. forward: a block from a newer version is left alone by install, but uninstall can remove it"
+fixture written-by-future.lua "$TMP/fut/init.lua"; cp "$TMP/fut/init.lua" "$TMP/fut.orig"
+out=$("$INSTALL" --config "$TMP/fut/init.lua" --no-reload 2>&1); s=$?
+check "install: exit 1, file unchanged" bash -c '[ "$1" = 1 ] && cmp -s "$2" "$3"' _ "$s" "$TMP/fut/init.lua" "$TMP/fut.orig"
+check "install says it was written by a newer version (not 'edited by hand')" \
+  bash -c 'grep -q "newer version" <<<"$1" && ! grep -q "edited by" <<<"$1"' _ "$out"
+"$UNINSTALL" --config "$TMP/fut/init.lua" --no-reload >/dev/null 2>&1; s=$?
+check "uninstall: exit 0, block removed (the markers are the stable contract)" \
+  bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "a=1" ]' _ "$s" "$TMP/fut/init.lua"
+
+echo "37. Rex version: an API revision other than the tested one gets a note, not a failure"
+fake_bin rex "if [ \"\$1\" = version ]; then echo 'rex 0.9.0'; echo 'api: revision 20 (supports 0 to 20)'; exit 0; fi; exec \"$REAL_REX\" \"\$@\""
+cp "$ORIG" "$CFG"
+out=$(PATH="$TMP/bin:$PATH" "$INSTALL" --config "$CFG" --no-reload 2>&1); s=$?
+check "older Rex: exit 0, note names the tested revision" bash -c '[ "$1" = 0 ] && grep -q "revision 31" <<<"$2"' _ "$s" "$out"
+"$UNINSTALL" --config "$CFG" --no-reload >/dev/null 2>&1
+rm -f "$TMP/bin/rex"
+out=$("$INSTALL" --config "$CFG" --no-reload 2>&1)
+check "the tested revision: no note" bash -c '! grep -q "revision 31" <<<"$1"' _ "$out"
+"$UNINSTALL" --config "$CFG" --no-reload >/dev/null 2>&1
+
+echo "38. a Rex whose 'rex version' fails still installs, with a note"
+fake_bin rex "if [ \"\$1\" = version ]; then echo 'unknown command' >&2; exit 1; fi; exec \"$REAL_REX\" \"\$@\""
+cp "$ORIG" "$CFG"
+out=$(PATH="$TMP/bin:$PATH" "$INSTALL" --config "$CFG" --no-reload 2>&1); s=$?
+check "exit 0, and says it couldn't read the revision" bash -c '[ "$1" = 0 ] && grep -q "couldn.t read" <<<"$2"' _ "$s" "$out"
+PATH="$TMP/bin:$PATH" "$UNINSTALL" --config "$CFG" --no-reload >/dev/null 2>&1
+rm -f "$TMP/bin/rex"
+
+echo "39. a format number too big for the shell is still 'newer version', with no shell error"
+fixture written-by-future.lua "$TMP/big/init.lua"
+sed -i.bak 's/block format: 99$/block format: 99999999999999999999/' "$TMP/big/init.lua"; rm -f "$TMP/big/init.lua.bak"
+out=$("$INSTALL" --config "$TMP/big/init.lua" --no-reload 2>&1); s=$?
+check "exit 1, says newer version, no 'integer expression' error" \
+  bash -c '[ "$1" = 1 ] && grep -q "newer version" <<<"$2" && ! grep -q "integer" <<<"$2"' _ "$s" "$out"
+
+echo "40. a huge API revision gives a 'newer' note and no shell error"
+fake_bin rex "if [ \"\$1\" = version ]; then echo 'api: revision 99999999999999999999 (supports 0 to 99999999999999999999)'; exit 0; fi; exec \"$REAL_REX\" \"\$@\""
+cp "$ORIG" "$CFG"
+out=$(PATH="$TMP/bin:$PATH" "$INSTALL" --config "$CFG" --no-reload 2>&1); s=$?
+check "exit 0, 'newer than' note, no 'integer expression'" \
+  bash -c '[ "$1" = 0 ] && grep -q "newer than" <<<"$2" && ! grep -q "integer" <<<"$2"' _ "$s" "$out"
+PATH="$TMP/bin:$PATH" "$UNINSTALL" --config "$CFG" --no-reload >/dev/null 2>&1
+rm -f "$TMP/bin/rex"
+
+echo "41. an explicit empty --config is refused (it must not fall back to the real config)"
+"$INSTALL" --config "" --no-reload --dry-run >/dev/null 2>&1; s1=$?
+"$UNINSTALL" --config "" --no-reload --dry-run >/dev/null 2>&1; s2=$?
+check "install and uninstall: exit 2" bash -c '[ "$1" = 2 ] && [ "$2" = 2 ]' _ "$s1" "$s2"
 
 echo "0. the real config was not touched"
 check "$REAL_CONFIG sha256 unchanged" test "$(real_sum)" = "$real_before"

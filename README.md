@@ -59,13 +59,14 @@ Options:
 | `--config PATH` | change another config file (default `$REX_CONFIG`, else `~/.config/rex/init.lua`) |
 | `--no-reload` | don't run `rex config reload` at the end |
 | `--dry-run` | print the change and stop |
-| `--replace-block` | overwrite the block even if it was edited by hand or written by 0.1/0.2 |
+| `--replace-block` | overwrite the block even if it was edited by hand (or written by a newer version) |
 
 The key is `ctrl+b>e` unless you choose another in a settings line (see [Settings](#settings)).
 
 Run `scripts/install.sh` again at any time to update. It rewrites its own block in place (the
 block's text is always the same), never touches your settings line, and never adds a second
-block. If the block was edited by hand or written by 0.1/0.2, it stops and changes nothing (exit 1,
+block. A block written by an earlier release is upgraded (see [Compatibility](#compatibility)). If
+the block was edited by hand, or written by a newer version, it stops and changes nothing (exit 1,
 also with `--dry-run`). Look at `--dry-run --replace-block`, move any settings you want to keep
 into a settings line yourself, then run with `--replace-block`.
 
@@ -140,7 +141,8 @@ rex_files_sidecar = { key = "ctrl+b>e", ratio = 0.6, yazi = "/opt/homebrew/bin/y
 
 When this table exists, the plugin uses it instead of the defaults in the block (so include `key`
 if you want one). `install.sh` and `uninstall.sh` never change lines outside their block, so your
-settings survive updates. Don't edit the block itself. Fields:
+settings survive updates. Don't edit the block itself. Unknown or invalid fields are ignored with
+a warning in Rex's log (see [Compatibility](#compatibility)). Fields:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -148,6 +150,8 @@ settings survive updates. Don't edit the block itself. Fields:
 | `ratio` | `0.7` | share of the width your panes keep; the sidebar gets the rest |
 | `yazi` | `"yazi"` | the yazi program, found on your shell's `PATH`, or an absolute path |
 | `path` | none | directories to put in front of `PATH` for the sidebar, e.g. `{ "/opt/homebrew/bin" }` |
+| `name` | `"files_toggle"` | action name, for a second sidebar setup with its own key (`a-z 0-9 _`) |
+| `label` | `rex-files-sidecar` (`rex-files-sidecar.<name>` with a `name`; `-dev` on the DEV server) | pane label; must start with `rex-files-sidecar` |
 
 ## Develop
 
@@ -174,23 +178,61 @@ a pane with `scripts/dev.sh rex capture -s <session> -b <block> --trim`.
 The plugin defines one action. When it runs, it lists the blocks in the session, looks for a pane
 labelled `rex-files-sidecar` in the same tab, and closes it with the `block.close` API if there is one.
 Otherwise it asks the focused pane for its directory, finds the tab's outermost split with
-`session.view`, and adds a shell pane after it with `ratio = 0.7` that runs yazi. The label is the
-only state, so the plugin behaves the same after Rex reloads its config.
+`session.view`, and adds a shell pane after it with `ratio = 0.7` that runs yazi. The label is its
+only state, so it behaves the same after Rex reloads its config or restarts (a sidebar Rex restores
+after a restart comes back as a plain shell, and the key still closes it).
 
 ## Security
 
 - **Check what you install.** `install.sh` runs this checkout's Lua through `rex config check`
   and then loads it into Rex on every start, with your user's permissions. Clone from the
   project's own page (https://github.com/YCHung1998/rex-files-sidecar) and compare `git rev-parse HEAD` with the commit or release shown there.
-  Read `plugin/init.lua` (about 150 lines) if you are unsure.
+  Read `plugin/init.lua` (about 250 lines) if you are unsure.
 - **Nothing runs as root, nothing leaves your machine.** The scripts refuse root, make no
   network calls, and the plugin only calls Rex's own API.
 - **The sidebar is yazi.** yazi's previewers and openers run programs on the files you browse;
   that is yazi's behavior, configured in your yazi settings.
-- **Closing is by label.** Pressing the key closes any pane in the tab labelled
-  `rex-files-sidecar`, including one you labelled that way yourself.
+- **Closing is by label.** Pressing the key closes the panes in the tab labelled
+  `rex-files-sidecar` (or `rex-files-sidecar.<name>` for a setup with its own `name`), and ends
+  what runs in them. A label must start with `rex-files-sidecar`, so it never matches Rex's own
+  labels such as `shell`. A pane that gets that label some other way (you set it, or a split copies
+  it) would be closed too: the CLI's `rex split` does not copy labels; whether a split in the Rex
+  app does has not been checked.
 - Report a vulnerability privately through the repository's "Report a vulnerability" button
   (GitHub private vulnerability reporting), not in a public issue.
+
+## Compatibility
+
+What stays stable, so an update never surprises you:
+
+- **Your settings line keeps working.** `rex_files_sidecar = { ... }` is read by every version.
+  A setting a version doesn't know (for example one meant for a newer version) is ignored with a
+  warning in Rex's log. A setting of the wrong type, or with a value that breaks a rule Rex 1.0.1
+  is known to apply, or that keeps the sidebar safe to close (`name`: `a-z 0-9 _`, other characters
+  become `_`, never ending up as another setup's `files_toggle`; `label`: must start with `rex-files-sidecar`, then `A-Z a-z 0-9 - _ .`, up to 64;
+  `path`: a non-empty list), falls back to its default. None of this stops the plugin from loading.
+  What Rex checks itself: the key (one it doesn't understand is a config error that
+  `rex config check` reports; install.sh runs that check before writing), and any rule a newer Rex
+  adds (pressing the key then shows Rex's error). If a setting is ever renamed, the old name keeps
+  working.
+- **Updates recognise older installs.** The block carries a format number
+  (`-- rex-files-sidecar block format: N`). `install.sh` upgrades, without asking, a block that is
+  exactly what an earlier release wrote (0.3.x onwards); it leaves alone a block you edited, and
+  one written by a *newer* version (it says so, and doesn't call it "edited by hand").
+- **Any version can uninstall any other.** The two marker lines
+  `-- >>> rex-files-sidecar >>>` / `-- <<< rex-files-sidecar <<<`, the plugin path
+  `<config dir>/plugins/rex-files-sidecar/init.lua`, the settings name `rex_files_sidecar`, and
+  the action name `files_toggle` will not change without a new major version.
+- **Rex versions.** Tested with Rex 1.0.1 (API revision 31). `install.sh` prints a note when your
+  Rex reports another revision; it still installs. If a Rex API the plugin uses is missing or
+  fails, the plugin falls back (for example, splitting the current pane instead of the whole tab)
+  or says what to do, instead of breaking.
+- **Version numbers** follow semantic versioning: a patch fixes bugs, a minor version adds
+  things without breaking the above, a major version is the only place any of it can change (and
+  its CHANGELOG entry says how to move).
+
+`tests/fixtures/` holds configs written by released versions; every test run checks that the
+current version upgrades and uninstalls them.
 
 ## Limitations
 
@@ -202,4 +244,4 @@ only state, so the plugin behaves the same after Rex reloads its config.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE); third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

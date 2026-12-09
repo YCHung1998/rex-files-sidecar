@@ -43,18 +43,22 @@ repository is shell tooling to install it safely and test it.
 | `dev/init.lua` | the DEV server's config: loads `plugin/init.lua` from this checkout |
 | `tests/smoke.sh` | end-to-end checks against DEV (needs `scripts/dev.sh up`) |
 | `tests/install.test.sh` | checks of install/uninstall on a throwaway config (no server needed) |
-| `Makefile` | `make test` runs both test files |
+| `tests/plugin.test.lua` | plugin/init.lua against a stand-in for Rex's Lua API (needs `lua`; skipped without it) |
+| `tests/restore.test.sh` | restarts its own temporary Rex server with restored sessions; the key must close the restored sidebar |
+| `tests/tmpdir-safety.test.sh` | runs every script with no usable TMPDIR, in throwaway copies: nothing else may be deleted |
+| `tests/fixtures/` | configs written by released versions (0.3.0), a future-format block, a yazi wrapper |
+| `Makefile` | `make test` runs all of the tests above |
 
 ## Commands
 
 | Command | Exit status | Notes |
 |---|---|---|
-| `scripts/install.sh --dry-run` | 0; 1 if install would refuse (block edited or from 0.1/0.2, root, unsafe path, damaged markers...; nothing changed); 2 usage | prints the diff, changes nothing |
+| `scripts/install.sh --dry-run` | 0; 1 if install would refuse (block edited by hand or written by a newer version, root, unsafe path, damaged markers...; nothing changed); 2 usage | prints the diff, changes nothing |
 | `scripts/install.sh [--config P] [--no-reload] [--replace-block]` | 0 done; 1 failed, nothing changed; 2 usage; 3 installed but `rex config reload` failed; 4 a write failed partway (restore the backup it names) | idempotent; refuses root |
 | `scripts/uninstall.sh [--dry-run] [--config P] [--no-reload]` | 0 done or nothing to do; 1 failed, nothing changed; 2 usage; 3 removed but reload failed; 4 a write failed partway | idempotent; refuses root |
 | `scripts/dev.sh up` / `down` / `status` / `check` / `reload` | 0 ok; 3 when DEV is needed but not running | |
 | `scripts/dev.sh rex <args>` | the exit status of `rex` | always targets DEV |
-| `make test` | 0 all passed, non-zero otherwise | runs `test-install`, then `test-smoke` (starts and stops DEV) |
+| `make test` | 0 all passed, non-zero otherwise | runs `test-safety`, `test-plugin`, `test-install`, `test-smoke` (starts and stops DEV unless it was running), `test-restore` |
 | `tests/install.test.sh` | 0 all passed, 1 otherwise | ends with `Result: N passed, M failed` |
 | `tests/smoke.sh` | 0 all passed, 1 failed, 2 DEV not running | ends with `Result: N passed, M failed` |
 
@@ -81,7 +85,7 @@ reaching the shell. Ask before adding that line to their config.
 ```sh
 scripts/dev.sh up
 # edit plugin/init.lua
-scripts/dev.sh check          # Lua loads: expect "actions: 2" and "bindings: 1" (dev/init.lua defines a test-only second action)
+scripts/dev.sh check          # Lua loads: expect "actions: 5" and "bindings: 1" (dev/init.lua adds four test-only actions)
 scripts/dev.sh reload
 tests/smoke.sh                # must end "Result: N passed, 0 failed"
 tests/install.test.sh         # must end "Result: N passed, 0 failed"
@@ -90,6 +94,21 @@ scripts/dev.sh down
 
 For a behavior change, add a check to `tests/smoke.sh` first, show it failing, then make it pass.
 Only then offer to run `scripts/install.sh` to update the user's Rex.
+
+## Compatibility rules (keep them when you change the code)
+
+See "Compatibility" in README.md for the promises. When changing the code:
+
+- Never change the marker lines, `plugins/rex-files-sidecar/init.lua`, `rex_files_sidecar`, or
+  `files_toggle` outside a major version.
+- If you change the block's text, raise `BLOCK_FORMAT` in `scripts/install.sh`, keep a
+  `render_block_<old>` function with the old text byte for byte (like `render_block_0_3` in
+  `scripts/lib.sh`), make install recognise it, and add a fixture written by the *released* old
+  version to `tests/fixtures/` (generate it by running that version's install.sh; don't type it).
+- A new setting goes in `SETTINGS` in `plugin/init.lua` with its type. If you rename one, add the
+  old name to `RENAMED`. Never make a setting able to stop the plugin from loading.
+- New Rex API calls go through `pcall` or a presence check with a fallback or a clear message;
+  add a case to `tests/plugin.test.lua`. Raise `TESTED_REX_API` only after testing on that Rex.
 
 ## Rex Lua facts this code depends on
 
@@ -115,7 +134,7 @@ change in later Rex versions:
 |---|---|
 | key does nothing | `rex --autostart=false keymap \| grep files_toggle`; `rex config check`; Rex's server log for `rex-files-sidecar:` warnings |
 | `install.sh` exits 4 | show the user the message; it names the backup of their config. Ask before copying it back |
-| upgrading from 0.1/0.2, or block edited by hand | install (and `--dry-run`) exits 1 and changes nothing. Show the user `--dry-run --replace-block`; if the old block set anything they want to keep, offer to move it into a `rex_files_sidecar = { ... }` line (a plain table, no function calls), and run `--replace-block` only with their consent |
+| block edited by hand, or "written by a newer version" | install (and `--dry-run`) exits 1 and changes nothing. Show the user `--dry-run --replace-block`; if the old block set anything they want to keep, offer to move it into a `rex_files_sidecar = { ... }` line (a plain table, no function calls), and run `--replace-block` only with their consent |
 | install says the config "doesn't pass rex config check as it is" | the check runs a copy in a temp folder, so configs that load files relative to their own path can fail there. Tell the user; don't edit their config to get around it |
 | `install.sh` exits 3 | the change is in place; Rex wasn't running or didn't reload. Ask the user before running `rex config reload` |
 | `install.sh` refuses the config (CRLF, markers) | show the user the message; don't edit their config to get around it |

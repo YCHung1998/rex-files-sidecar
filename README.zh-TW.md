@@ -54,12 +54,12 @@ scripts/install.sh              # 安裝，並讓 Rex 重新載入設定
 | `--config PATH` | 改另一個設定檔（預設 `$REX_CONFIG`，沒設的話是 `~/.config/rex/init.lua`） |
 | `--no-reload` | 最後不執行 `rex config reload` |
 | `--dry-run` | 只印出會改什麼，然後停止 |
-| `--replace-block` | 就算區塊被手改過、或是 0.1/0.2 版寫的，也直接覆蓋 |
+| `--replace-block` | 就算區塊被手改過（或是比較新的版本寫的），也直接覆蓋 |
 
 快捷鍵預設是 `ctrl+b>e`，要換的話寫在設定行裡（見[設定](#設定)）。
 
 要更新時，再跑一次 `scripts/install.sh` 就好：它會原地改寫自己的區塊（區塊內容永遠一樣）、絕不碰你的設定行，也不會多加一個區塊。
-如果區塊被手改過、或是 0.1/0.2 版寫的，它會停下來、什麼都不改（結束碼 1，加 `--dry-run` 也一樣）。
+舊版本寫的區塊會直接升級（見[相容性](#相容性)）。如果區塊被手改過、或是比較新的版本寫的，它會停下來、什麼都不改（結束碼 1，加 `--dry-run` 也一樣）。
 先用 `--dry-run --replace-block` 看差異，把想保留的設定自己搬到設定行，再加 `--replace-block` 跑一次。
 
 結束碼：`0` 完成；`1` 失敗，你的設定檔和外掛都沒被改；`2` 用法錯誤；`3` 已經裝好，但 `rex config reload`
@@ -126,7 +126,8 @@ rex_files_sidecar = { key = "ctrl+b>e", ratio = 0.6, yazi = "/opt/homebrew/bin/y
 ```
 
 有這個表的話，外掛會用它，不用區塊裡的預設值（所以要綁鍵的話記得寫 `key`）。
-`install.sh` 和 `uninstall.sh` 永遠不會改區塊以外的行，所以你的設定在更新後還會在。請不要直接改區塊本身。欄位：
+`install.sh` 和 `uninstall.sh` 永遠不會改區塊以外的行，所以你的設定在更新後還會在。請不要直接改區塊本身。
+不認得或不合法的欄位會被忽略，並在 Rex 的 log 記警告（見[相容性](#相容性)）。欄位：
 
 | 欄位 | 預設 | 意思 |
 |---|---|---|
@@ -134,6 +135,8 @@ rex_files_sidecar = { key = "ctrl+b>e", ratio = 0.6, yazi = "/opt/homebrew/bin/y
 | `ratio` | `0.7` | 原本的 pane 保留的寬度比例，剩下的給檔案欄 |
 | `yazi` | `"yazi"` | yazi 程式：在你 shell 的 `PATH` 裡找，或填絕對路徑 |
 | `path` | 無 | 要放到檔案欄 `PATH` 最前面的資料夾，例如 `{ "/opt/homebrew/bin" }` |
+| `name` | `"files_toggle"` | 動作名稱，用來設第二組有自己快捷鍵的檔案欄（`a-z 0-9 _`） |
+| `label` | `rex-files-sidecar`（有 `name` 時是 `rex-files-sidecar.<name>`；DEV 伺服器上多一段 `-dev`） | pane 標籤，必須以 `rex-files-sidecar` 開頭 |
 
 ## 開發
 
@@ -159,16 +162,41 @@ Rex App 看不到 DEV 伺服器。要操作它用 `scripts/dev.sh rex ...`，要
 外掛只定義一個動作。執行時，它先列出 session 裡所有的 pane，在同一個分頁找標籤是 `rex-files-sidecar` 的那一個；
 找到就用 `block.close` API 關掉。找不到的話，就問目前 pane 所在的資料夾，用 `session.view` 找出分頁最外層的 split，
 在它後面加一個 `ratio = 0.7` 的 shell pane 來跑 yazi。
-標籤是唯一的狀態，所以 Rex 重新載入設定之後，行為還是一樣。
+標籤是唯一的狀態，所以 Rex 重新載入設定或重新啟動之後，行為都一樣（Rex 重啟後還原出來的檔案欄會變成一般的 shell，快捷鍵照樣能把它關掉）。
 
 ## 安全性
 
 - **先確認你要裝的是什麼**：`install.sh` 會用 `rex config check` 執行這份 checkout 裡的 Lua，之後 Rex 每次啟動都會用你的權限載入它。
-  請從專案自己的頁面（https://github.com/YCHung1998/rex-files-sidecar）clone，並用 `git rev-parse HEAD` 對照頁面上列的 commit 或 release。不放心的話，`plugin/init.lua` 大約 150 行，可以先讀過。
+  請從專案自己的頁面（https://github.com/YCHung1998/rex-files-sidecar）clone，並用 `git rev-parse HEAD` 對照頁面上列的 commit 或 release。不放心的話，`plugin/init.lua` 大約 250 行，可以先讀過。
 - **不用 root，也不連網**：兩支腳本拒絕用 root 執行，不會連到任何網路；外掛只呼叫 Rex 自己的 API。
 - **檔案欄就是 yazi**：yazi 的預覽器和開啟程式，會對你瀏覽的檔案執行其他程式。這是 yazi 本身的行為，由你的 yazi 設定決定。
-- **關閉時靠標籤認 pane**：按下快捷鍵時，會關掉同一個分頁裡標籤是 `rex-files-sidecar` 的 pane，包括你自己取了這個名字的 pane。
+- **關閉時靠標籤認 pane**：按下快捷鍵時，會關掉同一個分頁裡標籤是 `rex-files-sidecar`（有自訂 `name` 的話是
+  `rex-files-sidecar.<name>`）的 pane，並結束裡面跑的程式。標籤一定以 `rex-files-sidecar` 開頭，所以絕不會碰到 Rex 自己用的標籤
+  （例如每個一般 pane 的 `shell`）。如果別的 pane 用其他方式拿到這個標籤（你自己設的，或切 pane 時被複製），也會被關：
+  CLI 的 `rex split` 不會複製標籤；Rex App 裡切 pane 會不會複製，還沒有驗證過。
 - 發現漏洞時，請用 repo 頁面上的「Report a vulnerability」按鈕（GitHub 的私下漏洞回報）私下告知，不要開公開的 issue。
+
+## 相容性
+
+以下這些保持穩定，更新時不會讓你意外：
+
+- **你的設定行一直有效**：每個版本都讀 `rex_files_sidecar = { ... }`。版本不認得的欄位（例如給新版用的）會被忽略，
+  並在 Rex 的 log 記一則警告。型別錯誤、或值違反 Rex 1.0.1 已知規則的欄位（`name`：只能用 `a-z 0-9 _`，其他字元會換成 `_`；
+  `label`：必須以 `rex-files-sidecar` 開頭，後面只能用 `A-Z a-z 0-9 - _ .`，最多 64 個字，確保關得掉、也不會誤關別的 pane；`path`：非空的清單），會改用預設值。這些都不會讓外掛載入失敗。由 Rex 自己檢查的有：快捷鍵（Rex 看不懂的鍵是設定錯誤，
+  `rex config check` 會回報，install.sh 寫入前會先跑這個檢查），以及新版 Rex 可能加的其他規則（那時按快捷鍵會顯示 Rex 的錯誤訊息）。
+  欄位將來如果改名，舊名稱繼續有效。
+- **更新認得舊的安裝**：區塊裡有格式編號（`-- rex-files-sidecar block format: N`）。`install.sh` 遇到「跟某個舊版本寫出來的
+  一模一樣」的區塊（0.3.x 起），會直接升級、不用問；你手改過的區塊不動；比自己*新*的版本寫的區塊也不動，並明說是新版寫的，
+  不會誤報成「被手改過」。
+- **任何版本都能移除任何版本**：兩行標記 `-- >>> rex-files-sidecar >>>`／`-- <<< rex-files-sidecar <<<`、外掛路徑
+  `<設定資料夾>/plugins/rex-files-sidecar/init.lua`、設定名稱 `rex_files_sidecar`、動作名稱 `files_toggle`，
+  除非升主版本號，否則不會改。
+- **Rex 版本**：在 Rex 1.0.1（API revision 31）測試。你的 Rex 回報其他 revision 時，`install.sh` 會印一則提醒，但照樣安裝。
+  外掛用到的 Rex API 不存在或失敗時，會改用替代做法（例如改成切開目前的 pane，而不是整個分頁），或說明該怎麼做，而不是直接壞掉。
+- **版本號**遵守語意化版本：修補版只修 bug；次版本加新東西、不破壞上面這些；只有主版本可以改上面任何一項，
+  而且 CHANGELOG 會寫清楚怎麼搬。
+
+`tests/fixtures/` 存著各個已發布版本實際寫出來的設定檔；每次跑測試都會確認目前版本能把它們升級、也能移除。
 
 ## 限制
 
@@ -179,4 +207,4 @@ Rex App 看不到 DEV 伺服器。要操作它用 `scripts/dev.sh rex ...`，要
 
 ## 授權
 
-MIT，見 [LICENSE](LICENSE)。
+MIT，見 [LICENSE](LICENSE)；第三方程式碼列在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
